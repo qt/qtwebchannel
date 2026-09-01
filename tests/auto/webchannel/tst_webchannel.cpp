@@ -22,6 +22,7 @@
 #endif
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -1031,6 +1032,36 @@ void TestWebChannel::testWrapValues_data()
                                 << QJsonValue(QJsonObject{{"__type__", "TestStruct"},
                                                           {"foo", 42},
                                                           {"bar", 7}});
+
+    // 2^53 + 1 is the first integer that a double cannot hold
+    QTest::addRow("largeInt64") << QVariant::fromValue(Q_INT64_C(9007199254740993))
+                                << QJsonValue(Q_INT64_C(9007199254740993));
+
+    QTest::addRow("minInt64")
+            << QVariant::fromValue(std::numeric_limits<qint64>::min())
+            << QJsonValue(std::numeric_limits<qint64>::min());
+
+    QTest::addRow("largeUInt64") << QVariant::fromValue(Q_UINT64_C(9007199254740993))
+                                 << QJsonValue(Q_INT64_C(9007199254740993));
+
+    // Beyond the range of qint64, a double is the only remaining option
+    QTest::addRow("maxUInt64")
+            << QVariant::fromValue(std::numeric_limits<quint64>::max())
+            << QJsonValue(double(std::numeric_limits<quint64>::max()));
+
+    QTest::addRow("signedChar") << QVariant::fromValue(qint8(97)) << QJsonValue(97);
+
+    QTest::addRow("unsignedChar") << QVariant::fromValue(quint8(97)) << QJsonValue(97);
+
+    QTest::addRow("byteArray") << QVariant::fromValue(QByteArray("abc"))
+                               << QJsonValue(u"abc"_s);
+
+    // QJsonValue::fromVariant() maps an empty QByteArray to null
+    QTest::addRow("emptyByteArray") << QVariant::fromValue(QByteArray())
+                                    << QJsonValue();
+
+    QTest::addRow("emptyString") << QVariant::fromValue(QString())
+                                 << QJsonValue(QString());
 }
 
 void TestWebChannel::testWrapValues()

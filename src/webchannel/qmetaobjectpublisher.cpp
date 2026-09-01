@@ -23,6 +23,8 @@
 
 #include <QtCore/private/qmetaobject_p.h>
 
+#include <limits>
+
 QT_BEGIN_NAMESPACE
 
 namespace {
@@ -995,6 +997,43 @@ bool QMetaObjectPublisher::isInternalSubscription(const QObject *object, int sig
 QJsonValue QMetaObjectPublisher::wrapResult(const QVariant &result, QWebChannelAbstractTransport *transport,
                                             const QString &parentObjectId)
 {
+    // Short-circuit scalars. Avoid converter registry lookups for common
+    // cases, which improves performance.
+    switch (result.metaType().id()) {
+    case QMetaType::Bool:
+        return QJsonValue(result.toBool());
+    case QMetaType::Int:
+    case QMetaType::UInt:
+    case QMetaType::Short:
+    case QMetaType::UShort:
+    case QMetaType::SChar:
+    case QMetaType::UChar:
+    case QMetaType::LongLong:
+        return QJsonValue(result.toLongLong());
+    case QMetaType::ULongLong: {
+        // Only a value in the range of qint64 keeps its precision. A larger
+        // value becomes a double, as in the generic path.
+        const quint64 value = result.toULongLong();
+        if (value <= quint64(std::numeric_limits<qint64>::max()))
+            return QJsonValue(qint64(value));
+        return QJsonValue(double(value));
+    }
+    case QMetaType::Float:
+    case QMetaType::Double:
+        return QJsonValue(result.toDouble());
+    case QMetaType::QString:
+        return QJsonValue(result.toString());
+    case QMetaType::QByteArray: {
+        // QJsonValue::fromVariant() maps an empty QByteArray to null
+        const QString string = result.toString();
+        if (string.isEmpty())
+            return QJsonValue();
+        return QJsonValue(string);
+    }
+    default:
+        break;
+    }
+
     if (QObject *object = result.value<QObject *>()) {
         QString id = registeredObjectIds.value(object);
 
