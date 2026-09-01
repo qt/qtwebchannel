@@ -311,10 +311,27 @@ QJsonObject QMetaObjectPublisher::classInfoForObject(const QObject *object, QWeb
     QJsonObject qtEnums;
 
     const QMetaObject *metaObject = object->metaObject();
+
+    // A metaobject can declare the same property name more than once, e.g.
+    // where a class re-declares a property of its superclass. The client
+    // applies the property entries in order, so only the last entry of a name
+    // has an effect. Send that entry only.
+    QHash<QByteArrayView, int> lastPropertyIndex;
+    lastPropertyIndex.reserve(metaObject->propertyCount());
+    for (int i = 0; i < metaObject->propertyCount(); ++i) {
+        lastPropertyIndex.insert(metaObject->property(i).name(), i);
+    }
+
     QSet<int> notifySignals;
     QSet<QString> identifiers;
     for (int i = 0; i < metaObject->propertyCount(); ++i) {
         const QMetaProperty &prop = metaObject->property(i);
+        if (lastPropertyIndex.value(prop.name()) != i) {
+            // The notify signal of the shadowed property stays out of the
+            // notify set, so that the client gets it as an ordinary signal
+            // and can still connect to it.
+            continue;
+        }
         QJsonArray propertyInfo;
         const QString &propertyName = QString::fromLatin1(prop.name());
         propertyInfo.append(i);
