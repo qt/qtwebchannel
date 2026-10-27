@@ -249,6 +249,9 @@ public slots:
     QString readOverload(const QString &arg);
     QString readOverload(const QString &arg, int i);
 
+    QString joinWithDefaults(const QString &a, int b = 7,
+                             const QString &c = QStringLiteral("dflt"));
+
 signals:
     void lastIntChanged();
     void lastBoolChanged();
@@ -265,6 +268,7 @@ private slots:
     void testInfoForObject();
     void testInvokeMethodConversion();
     void testFunctionOverloading();
+    void testInvokeMethodWithDefaultArguments();
     void testSetPropertyConversion();
     void testInvokeMethodOverloadResolution();
     void testDisconnect();
