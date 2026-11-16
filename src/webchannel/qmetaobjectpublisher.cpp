@@ -249,6 +249,8 @@ void QWebChannelPropertyChangeNotifier::notify(
                 This->publisher,
                 [publisher=This->publisher, object=This->object, propertyIndex=This->propertyIndex]
     {
+        if (!object)
+            return;
         publisher->propertyValueChanged(object, propertyIndex);
     }, Qt::AutoConnection);
 }

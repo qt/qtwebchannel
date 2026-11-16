@@ -303,6 +303,7 @@ private slots:
     void testDeregisterUnknownObject();
     void testObjectDestroyedBeforeFirstClient();
     void testRefusesRegistrationsThatBreakIdentity();
+    void testQueuedPropertyUpdateForDestroyedObject();
 
 #if QT_CONFIG(future)
     void testAsyncMethodReturningFuture_data();

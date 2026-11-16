@@ -1889,6 +1889,42 @@ void TestWebChannel::testRefusesRegistrationsThatBreakIdentity()
     QVERIFY(!publisher->registeredObjectIds.contains(&secondObj));
 }
 
+void TestWebChannel::testQueuedPropertyUpdateForDestroyedObject()
+{
+    QWebChannel channel;
+    channel.connectTo(m_dummyTransport);
+    auto *publisher = channel.d_func()->publisher;
+
+    auto obj = std::make_unique<TestObject>();
+    channel.registerObject(u"obj"_s, obj.get());
+    publisher->initializeClient(m_dummyTransport);
+
+    // Changing the bindable property from another thread queues the
+    // notification to the publisher's thread.
+    auto setFromOtherThread = [&obj](const QString &value) {
+        std::unique_ptr<QThread> thread(QThread::create([&obj, value] {
+            obj->setStringProperty(value);
+        }));
+        thread->start();
+        return thread->wait();
+    };
+
+    // While the object lives, the queued update is delivered.
+    QVERIFY(setFromOtherThread(u"first"_s));
+    QVERIFY(!publisher->pendingPropertyUpdates.contains(obj.get()));
+    QCoreApplication::sendPostedEvents(publisher, QEvent::MetaCall);
+    QVERIFY(publisher->pendingPropertyUpdates.contains(obj.get()));
+    publisher->pendingPropertyUpdates.clear();
+
+    // If the object is destroyed while the update is still queued
+    // the update is dropped.
+    QVERIFY(setFromOtherThread(u"second"_s));
+    const QObject *key = obj.get();
+    obj.reset();
+    QCoreApplication::sendPostedEvents(publisher, QEvent::MetaCall);
+    QVERIFY(!publisher->pendingPropertyUpdates.contains(key));
+}
+
 #if QT_CONFIG(future)
 void TestWebChannel::testAsyncMethodReturningFuture_data()
 {
