@@ -17,6 +17,7 @@ public:
     virtual ~TestWebChannel();
 
     Q_INVOKABLE bool clientIsIdle() const;
+    Q_INVOKABLE QStringList publishedObjectIds() const;
 };
 
 QT_END_NAMESPACE
