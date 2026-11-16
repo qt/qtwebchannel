@@ -35,6 +35,10 @@ public:
     QList<QObject *> registeredObjects;
 
     void _q_objectIdChanged(const QString &newId);
+
+    bool isPublished(const QObject *object) {
+        return !publisher->registeredObjectIds.value(object).isEmpty();
+    }
 };
 
 /*!
@@ -55,11 +59,10 @@ void QQmlWebChannelPrivate::_q_objectIdChanged(const QString &newId)
     QObject *const object = attached->parent();
     const QString &oldId = publisher->registeredObjectIds.value(object);
 
-    if (!oldId.isEmpty()) {
+    if (!oldId.isEmpty())
         q->deregisterObject(object);
-    }
-
-    q->registerObject(newId, object);
+    if (!newId.isEmpty())
+        q->registerObject(newId, object);
 }
 
 QQmlWebChannel::QQmlWebChannel(QObject *parent) : QWebChannel(*(new QQmlWebChannelPrivate), parent)
@@ -222,7 +225,8 @@ void QQmlWebChannel::registeredObjects_clear(QQmlListProperty<QObject> *prop)
                                 channel, SLOT(_q_objectIdChanged(QString)));
         }
         QObject::disconnect(object, &QObject::destroyed, channel, nullptr);
-        channel->deregisterObject(object);
+        if (channel->d_func()->isPublished(object))
+            channel->deregisterObject(object);
     }
 }
 

@@ -28,4 +28,10 @@ bool TestWebChannel::clientIsIdle() const
     return false;
 }
 
+QStringList TestWebChannel::publishedObjectIds() const {
+    QStringList ids = QWebChannel::registeredObjects().keys();
+    ids.sort();
+    return ids;
+}
+
 QT_END_NAMESPACE

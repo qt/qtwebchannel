@@ -89,6 +89,10 @@ TestCase {
         transports: [client.serverTransport]
         registeredObjects: [myObj, myOtherObj, myValueObj, myFactory, testObject]
     }
+    TestWebChannel {
+        id: emptyTestChannel
+    }
+
     WebChannel {
         id: nullTest
     }
@@ -804,6 +808,21 @@ TestCase {
         compare(nullTest.registeredObjects.length, 1);
 
         nullTest.registeredObjects = [];
+        obj.destroy();
+    }
+
+    function test_emptyIdIsNotPublished()
+    {
+        var obj = transientObject.createObject(emptyTestChannel);
+        verify(obj);
+        emptyTestChannel.registeredObjects = [obj];
+        compare(emptyTestChannel.publishedObjectIds(), ["transientObject"])
+
+        obj.WebChannel.id = "";
+        compare(emptyTestChannel.publishedObjectIds(), [])
+
+        emptyTestChannel.registeredObjects = [];
+        compare(emptyTestChannel.registeredObjects.length, 0);
         obj.destroy();
     }
 }
