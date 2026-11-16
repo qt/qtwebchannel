@@ -68,7 +68,7 @@ struct QWebChannelPropertyChangeNotifier : QPropertyObserver
     }
 
     QMetaObjectPublisher *publisher = nullptr;
-    const QObject *object = nullptr;
+    QPointer<const QObject> object;
     int propertyIndex = 0;
     static void notify(QPropertyObserver *, QUntypedPropertyData *);
 };
