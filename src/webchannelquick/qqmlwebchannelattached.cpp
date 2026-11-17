@@ -20,6 +20,12 @@ QQmlWebChannelAttached::~QQmlWebChannelAttached() { }
     This property must be set for every object that should be published over the WebChannel.
     While no restrictions are enforced on the format of the id, it is usually a good idea to
     choose a string that is also a valid JavaScript identifier.
+
+    The id is meant to be set before any client connects. Changing it afterwards
+    removes the object from connected clients under its old id without
+    announcing the new one, so those clients have to re-initialize the channel
+    to reach the object again. Setting the id to an empty string unpublishes the
+    object.
 */
 QString QQmlWebChannelAttached::id() const
 {
