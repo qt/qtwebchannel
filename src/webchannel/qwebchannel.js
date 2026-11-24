@@ -281,18 +281,25 @@ function QObject(name, data, webChannel)
                     console.error("Bad callback given to disconnect from signal " + signalName);
                     return;
                 }
+
+                var callbacks = object.__objectSignals__[signalIndex] || [];
                 // This makes a new list. This is important because it won't interfere with
                 // signal processing if a disconnection happens while emittig a signal
-                object.__objectSignals__[signalIndex] = (object.__objectSignals__[signalIndex] || []).filter(function(c) {
+                var remaining = callbacks.filter(function(c) {
                   return c != callback;
                 });
+                object.__objectSignals__[signalIndex] = remaining;
+
+                // nothing was removed, so this call holds no subscription
+                if (remaining.length === callbacks.length)
+                    return;
 
                 // we are always notified about the destroyed signal, so we never
                 // subscribed to it and must not unsubscribe from it either
                 if (signalName === "destroyed" || signalName === "destroyed()" || signalName === "destroyed(QObject*)")
                     return;
 
-                if (!isPropertyNotifySignal && object.__objectSignals__[signalIndex].length === 0) {
+                if (!isPropertyNotifySignal && remaining.length === 0) {
                     // only required for "pure" signals, handled separately for properties in propertyUpdate
                     webChannel.exec({
                         type: QWebChannelMessageTypes.disconnectFromSignal,
