@@ -80,6 +80,12 @@ TestCase {
         WebChannel.id: "myFactory"
     }
 
+    QtObject {
+        id: sharedObject
+        signal tick()
+        WebChannel.id: "sharedObject"
+    }
+
     Component {
         id: component
         QtObject {
@@ -94,7 +100,7 @@ TestCase {
     TestWebChannel {
         id: webChannel
         transports: [client1.serverTransport, client2.serverTransport]
-        registeredObjects: [foo, myObj, myOtherObj, myFactory]
+        registeredObjects: [foo, myObj, myOtherObj, myFactory, sharedObject]
     }
 
     function init()
@@ -214,5 +220,24 @@ TestCase {
         client2.awaitIdle();
 
         compare(typeof channel1.objects[testObj2Id], "undefined")
+    }
+
+    function test_oneClientCannotCancelAnothersSubscription()
+    {
+        var received = 0;
+        function onTick() { ++received; }
+
+        var c1 = client1.createChannel(function(channel) {});
+        var c2 = client2.createChannel(function(channel) {
+            channel.objects.sharedObject.tick.connect(onTick);
+        });
+
+        // client1 never connected this callback
+        c1.objects.sharedObject.tick.disconnect(function() {});
+
+        sharedObject.tick();
+        compare(received, 1);
+
+        c2.objects.sharedObject.tick.disconnect(onTick);
     }
 }

@@ -825,4 +825,37 @@ TestCase {
         compare(emptyTestChannel.registeredObjects.length, 0);
         obj.destroy();
     }
+
+    function test_disconnectReleasesOnlyWhenLastCallbackRemoved()
+    {
+        var channel = client.createChannel(function(channel) {});
+        client.awaitInit();
+        client.awaitResponse();
+        client.awaitIdle();
+
+        var sig = channel.objects.myObj.mySignal;
+        function first() {}
+        function second() {}
+        function neverConnected() {}
+
+        // nothing is connected, so there is nothing to release
+        sig.disconnect(neverConnected);
+        compare(client.clientMessages.length, 0);
+
+        sig.connect(first);
+        sig.connect(second);
+        compare(client.clientMessages.length, 1);
+        compare(client.awaitMessage().type, JSClient.QWebChannelMessageTypes.connectToSignal);
+
+        sig.disconnect(neverConnected); // was never connected
+        sig.disconnect(first);          // second is still connected
+        compare(client.clientMessages.length, 0);
+
+        sig.disconnect(second);         // last callback removed: release
+        compare(client.clientMessages.length, 1);
+        compare(client.awaitMessage().type, JSClient.QWebChannelMessageTypes.disconnectFromSignal);
+
+        sig.disconnect(second);         // already released
+        compare(client.clientMessages.length, 0);
+    }
 }
