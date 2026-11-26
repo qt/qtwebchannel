@@ -43,20 +43,20 @@ public:
     SignalHandler(Receiver *receiver, QObject *parent = 0);
 
     /**
-     * Connect to a signal of @p object identified by @p signalIndex.
+     * Subscribe @p owner to a signal of @p object identified by @p signalIndex.
      *
-     * If the handler is already connected to the signal, an internal counter is increased,
-     * i.e. the handler never connects multiple times to the same signal.
+     * The handler connects to the signal only once. Each owner's subscriptions
+     * are counted separately, so that an owner can only release what it holds.
      */
-    void connectTo(const QObject *object, const int signalIndex);
+    void connectTo(const QObject *object, const int signalIndex, const QObject *owner);
 
     /**
-     * Decrease the connection counter for the connection to the given signal.
+     * Release one subscription of @p owner to the given signal.
      *
-     * When the counter drops to zero, the connection is disconnected.
-     * Does nothing when the signal is not connected.
+     * When no owner holds the signal anymore, the connection is disconnected.
+     * Does nothing when @p owner holds no subscription to the signal.
      */
-    void disconnectFrom(const QObject *object, const int signalIndex);
+    void disconnectFrom(const QObject *object, const int signalIndex, const QObject *owner);
 
     /**
      * @internal
@@ -92,17 +92,36 @@ private:
     QHash<const QMetaObject *, SignalArgumentHash > m_signalArgumentTypes;
 
     /*
-     * Tracks how many connections are active to object signals.
+     * Tracks who holds a subscription to object signals.
      *
-     * Maps object -> signalIndex -> pair of connection and number of connections
+     * Maps object -> signalIndex -> connection and the owners holding it.
      *
-     * Note that the handler is connected to the signal only once, whereas clients
-     * may have connected multiple times.
-     *
-     * TODO: Move more of this logic to the HTML client side, esp. the connection counting.
+     * Note that the handler is connected to the signal only once, whereas several
+     * owners may hold it, each possibly more than once.
      */
-    typedef QPair<QMetaObject::Connection, int> ConnectionPair;
-    typedef QHash<int, ConnectionPair> SignalConnectionHash;
+    struct Holder {
+        const QObject *owner;
+        int count;
+    };
+    struct Subscription {
+        QMetaObject::Connection connection;
+        // Usually a single holder (the receiver or one client)
+        QVarLengthArray<Holder, 1> holders;
+
+        qsizetype indexOfHolder(const QObject *owner) const {
+            for (qsizetype i = 0; i < holders.size(); ++i) {
+                if (holders.at(i).owner == owner)
+                    return i;
+            }
+            return -1;
+        }
+        int heldBy(const QObject *owner) const {
+            const qsizetype i = indexOfHolder(owner);
+            return i < 0 ? 0 : holders.at(i).count;
+        }
+    };
+
+    typedef QHash<int, Subscription> SignalConnectionHash;
     typedef QHash<const QObject*, SignalConnectionHash> ConnectionHash;
     ConnectionHash m_connectionsCounter;
 };
@@ -138,7 +157,8 @@ inline QMetaMethod findSignal(const QMetaObject *metaObject, const int signalInd
 }
 
 template<class Receiver>
-void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalIndex)
+void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalIndex,
+                                        const QObject *owner)
 {
     const QMetaObject *metaObject = object->metaObject();
     const QMetaMethod &signal = findSignal(metaObject, signalIndex);
@@ -146,23 +166,31 @@ void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalI
         return;
     }
 
-    ConnectionPair &connectionCounter = m_connectionsCounter[object][signalIndex];
-    if (connectionCounter.first) {
-        // increase connection counter if already connected
-        ++connectionCounter.second;
-        return;
-    } // otherwise not yet connected, do so now
-
-    static const int memberOffset = QObject::staticMetaObject.methodCount();
-    QMetaObject::Connection connection = QMetaObject::connect(object, signal.methodIndex(), this, memberOffset + signalIndex, Qt::AutoConnection, 0);
-    if (!connection) {
-        qWarning() << "SignalHandler: QMetaObject::connect returned false. Unable to connect to" << object << signal.name() << signal.methodSignature();
-        return;
+    Subscription *subscription = nullptr;
+    if (auto objectIt = m_connectionsCounter.find(object); objectIt != m_connectionsCounter.end()) {
+        if (auto signalIt = objectIt->find(signalIndex); signalIt != objectIt->end())
+            subscription = &*signalIt;
     }
-    connectionCounter.first = std::move(connection);
-    connectionCounter.second = 1;
 
-    setupSignalArgumentTypes(metaObject, signal);
+    if (!subscription || !subscription->connection) {
+        static const int memberOffset = QObject::staticMetaObject.methodCount();
+        QMetaObject::Connection connection = QMetaObject::connect(object, signal.methodIndex(),
+                                                                  this, memberOffset + signalIndex,
+                                                                  Qt::AutoConnection, 0);
+        if (!connection) {
+            qWarning() << "SignalHandler: QMetaObject::connect returned false. Unable to connect to"
+                       << object << signal.name() << signal.methodSignature();
+            return;
+        }
+        subscription = &m_connectionsCounter[object][signalIndex];
+        subscription->connection = std::move(connection);
+        setupSignalArgumentTypes(metaObject, signal);
+    }
+    const qsizetype i = subscription->indexOfHolder(owner);
+    if (i < 0)
+        subscription->holders.append({owner, 1});
+    else
+        ++subscription->holders[i].count;
 }
 
 template<class Receiver>
@@ -214,7 +242,8 @@ void SignalHandler<Receiver>::dispatch(const QObject *object, const int signalId
 }
 
 template<class Receiver>
-void SignalHandler<Receiver>::disconnectFrom(const QObject *object, const int signalIndex)
+void SignalHandler<Receiver>::disconnectFrom(const QObject *object, const int signalIndex,
+                                             const QObject *owner)
 {
     auto objectIt = m_connectionsCounter.find(object);
     if (objectIt == m_connectionsCounter.end())
@@ -223,10 +252,14 @@ void SignalHandler<Receiver>::disconnectFrom(const QObject *object, const int si
     if (signalIt == objectIt->end())
         return;
 
-    ConnectionPair &connection = *signalIt;
-    --connection.second;
-    if (!connection.second || !connection.first) {
-        QObject::disconnect(connection.first);
+    Subscription &subscription = *signalIt;
+    const qsizetype i = subscription.indexOfHolder(owner);
+    if (i < 0)
+        return; // owner holds nothing to release
+    if (--subscription.holders[i].count == 0)
+        subscription.holders.removeAt(i);
+    if (subscription.holders.isEmpty()) {
+        QObject::disconnect(subscription.connection);
         objectIt->erase(signalIt);
         if (objectIt->isEmpty())
             m_connectionsCounter.erase(objectIt);
@@ -258,8 +291,8 @@ int SignalHandler<Receiver>::qt_metacall(QMetaObject::Call call, int methodId, v
 template<class Receiver>
 void SignalHandler<Receiver>::remove(const QObject *object)
 {
-    for (ConnectionPair &connection : m_connectionsCounter.take(object))
-        QObject::disconnect(connection.first);
+    for (Subscription &subscription : m_connectionsCounter.take(object))
+        QObject::disconnect(subscription.connection);
 }
 
 QT_END_NAMESPACE
