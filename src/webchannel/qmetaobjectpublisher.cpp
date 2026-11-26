@@ -281,7 +281,7 @@ void QMetaObjectPublisher::registerObject(const QString &id, QObject *object)
     }
     registeredObjects[id] = object;
     registeredObjectIds[object] = id;
-    signalHandlerFor(object)->connectTo(object, s_destroyedSignalIndex);
+    signalHandlerFor(object)->connectTo(object, s_destroyedSignalIndex, this);
     if (propertyUpdatesInitialized) {
         if (!webChannel->d_func()->transports.isEmpty()) {
             qWarning("Registered new object after initialization, existing clients won't be notified!");
@@ -434,7 +434,7 @@ void QMetaObjectPublisher::initializePropertyUpdates(QObject *const object, cons
 
             // Only connect for a property update once
             if (connectedProperties.isEmpty()) {
-                signalHandler->connectTo(object, signalIndex);
+                signalHandler->connectTo(object, signalIndex, this);
             }
 
             connectedProperties.insert(propertyIndex);
@@ -998,7 +998,7 @@ QJsonValue QMetaObjectPublisher::wrapResult(const QVariant &result, QWebChannelA
                 }
             }
             wrappedObjects.insert(id, oi);
-            signalHandlerFor(object)->connectTo(object, s_destroyedSignalIndex);
+            signalHandlerFor(object)->connectTo(object, s_destroyedSignalIndex, this);
 
             initializePropertyUpdates(object, classInfo);
         } else {
@@ -1234,7 +1234,7 @@ void QMetaObjectPublisher::handleMessage(const QJsonObject &message, QWebChannel
                 qWarning() << "Ignoring request to subscribe to signal" << signalIndex
                            << "of object" << objectName << ": QWebChannel manages this subscription.";
             } else {
-                signalHandlerFor(object)->connectTo(object, signalIndex);
+                signalHandlerFor(object)->connectTo(object, signalIndex, transport);
             }
         } else if (type == TypeDisconnectFromSignal) {
             const int signalIndex = message.value(KEY_SIGNAL).toInt(-1);
@@ -1242,7 +1242,7 @@ void QMetaObjectPublisher::handleMessage(const QJsonObject &message, QWebChannel
                 qWarning() << "Ignoring request to disconnect from signal" << signalIndex
                            << "of object" << objectName << ": QWebChannel requires this subscription.";
             } else {
-                signalHandlerFor(object)->disconnectFrom(object, signalIndex);
+                signalHandlerFor(object)->disconnectFrom(object, signalIndex, transport);
             }
         } else if (type == TypeSetProperty) {
             setProperty(object, message.value(KEY_PROPERTY).toInt(-1),

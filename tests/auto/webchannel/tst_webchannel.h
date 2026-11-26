@@ -302,6 +302,9 @@ private slots:
     void testObjectDestroyedBeforeFirstClient();
     void testRefusesRegistrationsThatBreakIdentity();
     void testQueuedPropertyUpdateForDestroyedObject();
+    void testSubscriptionOwnership();
+    void testSubscriptionCounting();
+    void testSubscriptionPartialRelease();
 
 #if QT_CONFIG(future)
     void testAsyncMethodReturningFuture_data();

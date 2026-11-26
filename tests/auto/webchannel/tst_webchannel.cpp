@@ -1714,8 +1714,8 @@ void TestWebChannel::testIgnoresDisconnectFromUnconnectedSignal()
     QJsonObject connectMessage = disconnectMessage;
     connectMessage[u"type"_s] = TypeConnectToSignal;
     publisher->handleMessage(connectMessage, m_dummyTransport);
-    QVERIFY(handler->m_connectionsCounter.value(&obj).value(signalIndex).first);
-    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(signalIndex).second, 1);
+    QVERIFY(handler->m_connectionsCounter.value(&obj).value(signalIndex).connection);
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(signalIndex).heldBy(m_dummyTransport), 1);
     publisher->handleMessage(disconnectMessage, m_dummyTransport);
     QVERIFY(!handler->m_connectionsCounter.value(&obj).contains(signalIndex));
 }
@@ -1730,8 +1730,8 @@ void TestWebChannel::testRefusesDisconnectFromDestroyed()
     channel.registerObject(u"obj"_s, obj);
     publisher->initializeClient(m_dummyTransport);
     auto *handler = publisher->signalHandlerFor(obj);
-    QVERIFY(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).first);
-    QCOMPARE(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).second, 1);
+    QVERIFY(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).connection);
+    QCOMPARE(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).heldBy(publisher), 1);
 
     QJsonObject disconnectMessage;
     disconnectMessage[u"type"_s] = TypeDisconnectFromSignal;
@@ -1741,8 +1741,8 @@ void TestWebChannel::testRefusesDisconnectFromDestroyed()
     QTest::ignoreMessage(QtWarningMsg,
                          QRegularExpression(u"Ignoring request to disconnect from signal"_s));
     publisher->handleMessage(disconnectMessage, m_dummyTransport);
-    QVERIFY(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).first);
-    QCOMPARE(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).second, 1);
+    QVERIFY(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).connection);
+    QCOMPARE(handler->m_connectionsCounter.value(obj).value(s_destroyedSignalIndex).heldBy(publisher), 1);
 
     m_dummyTransport->clearMessages();
     delete obj;
@@ -1772,7 +1772,7 @@ void TestWebChannel::testRefusesDisconnectFromNotifySignal()
     const int notifyIndex =
             obj.metaObject()->property(obj.metaObject()->indexOfProperty("prop")).notifySignalIndex();
     QVERIFY(notifyIndex >= 0);
-    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(notifyIndex).second, 1);
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(notifyIndex).heldBy(publisher), 1);
 
     publisher->setClientIsIdle(true, &transport1);
     publisher->setClientIsIdle(true, &transport2);
@@ -1792,7 +1792,7 @@ void TestWebChannel::testRefusesDisconnectFromNotifySignal()
     QTest::ignoreMessage(QtWarningMsg,
                          QRegularExpression(u"Ignoring request to disconnect from signal"_s));
     publisher->handleMessage(disconnectMessage, &transport1);
-    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(notifyIndex).second, 1);
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(notifyIndex).heldBy(publisher), 1);
 
     publisher->setClientIsIdle(true, &transport1);
     publisher->setClientIsIdle(true, &transport2);
@@ -1911,6 +1911,127 @@ void TestWebChannel::testQueuedPropertyUpdateForDestroyedObject()
     obj.reset();
     QCoreApplication::sendPostedEvents(publisher, QEvent::MetaCall);
     QVERIFY(!publisher->pendingPropertyUpdates.contains(key));
+}
+
+void TestWebChannel::testSubscriptionOwnership()
+{
+    QWebChannel channel;
+    TestObject obj;
+    channel.registerObject(u"obj"_s, &obj);
+    DummyTransport a;
+    DummyTransport b;
+    channel.connectTo(&a);
+    channel.connectTo(&b);
+    auto *publisher = channel.d_func()->publisher;
+    publisher->initializeClient(&a);
+    publisher->initializeClient(&b);
+    auto *handler = publisher->signalHandlerFor(&obj);
+
+    const int signalIndex = obj.metaObject()->indexOfSignal("replay()");
+    QVERIFY(signalIndex >= 0);
+    QJsonObject connectMessage;
+    connectMessage[u"type"_s] = TypeConnectToSignal;
+    connectMessage[u"object"_s] = u"obj"_s;
+    connectMessage[u"signal"_s] = signalIndex;
+    QJsonObject disconnectMessage = connectMessage;
+    disconnectMessage[u"type"_s] = TypeDisconnectFromSignal;
+
+    publisher->handleMessage(connectMessage, &b);
+    // a never subscribed, so it holds nothing it could release
+    publisher->handleMessage(disconnectMessage, &a);
+
+    const auto subscription = handler->m_connectionsCounter.value(&obj).value(signalIndex);
+    QVERIFY(subscription.connection);
+    QCOMPARE(subscription.heldBy(&a), 0);
+    QCOMPARE(subscription.heldBy(&b), 1);
+
+    b.clearMessages();
+    obj.fire();
+    QVERIFY(!b.messagesSent().isEmpty());
+    // b can still release its own subscription
+    publisher->handleMessage(disconnectMessage, &b);
+    QVERIFY(!handler->m_connectionsCounter.value(&obj).contains(signalIndex));
+}
+
+void TestWebChannel::testSubscriptionCounting()
+{
+    QWebChannel channel;
+    TestObject obj;
+    channel.registerObject(u"obj"_s, &obj);
+    channel.connectTo(m_dummyTransport);
+    auto *publisher = channel.d_func()->publisher;
+    publisher->initializeClient(m_dummyTransport);
+    auto *handler = publisher->signalHandlerFor(&obj);
+
+    const int signalIndex = obj.metaObject()->indexOfSignal("replay()");
+    QVERIFY(signalIndex >= 0);
+    QJsonObject connectMessage;
+    connectMessage[u"type"_s] = TypeConnectToSignal;
+    connectMessage[u"object"_s] = u"obj"_s;
+    connectMessage[u"signal"_s] = signalIndex;
+    QJsonObject disconnectMessage = connectMessage;
+    disconnectMessage[u"type"_s] = TypeDisconnectFromSignal;
+
+    // A client other than qwebchannel.js may subscribe more than once
+    // and must release as many times.
+    publisher->handleMessage(connectMessage, m_dummyTransport);
+    publisher->handleMessage(connectMessage, m_dummyTransport);
+    publisher->handleMessage(disconnectMessage, m_dummyTransport);
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(signalIndex).heldBy(m_dummyTransport), 1);
+
+    m_dummyTransport->clearMessages();
+    obj.fire();
+    QVERIFY(!m_dummyTransport->messagesSent().isEmpty());
+    publisher->handleMessage(disconnectMessage, m_dummyTransport);
+    QVERIFY(!handler->m_connectionsCounter.value(&obj).contains(signalIndex));
+}
+
+void TestWebChannel::testSubscriptionPartialRelease()
+{
+    QWebChannel channel;
+    TestObject obj;
+    channel.registerObject(u"obj"_s, &obj);
+    DummyTransport a;
+    DummyTransport b;
+    DummyTransport c;
+    channel.connectTo(&a);
+    channel.connectTo(&b);
+    channel.connectTo(&c);
+    auto *publisher = channel.d_func()->publisher;
+    publisher->initializeClient(&a);
+    publisher->initializeClient(&b);
+    publisher->initializeClient(&c);
+    auto *handler = publisher->signalHandlerFor(&obj);
+
+    const int signalIndex = obj.metaObject()->indexOfSignal("replay()");
+    QVERIFY(signalIndex >= 0);
+    QJsonObject connectMessage;
+    connectMessage[u"type"_s] = TypeConnectToSignal;
+    connectMessage[u"object"_s] = u"obj"_s;
+    connectMessage[u"signal"_s] = signalIndex;
+    QJsonObject disconnectMessage = connectMessage;
+    disconnectMessage[u"type"_s] = TypeDisconnectFromSignal;
+
+    publisher->handleMessage(connectMessage, &a);
+    publisher->handleMessage(connectMessage, &b);
+    publisher->handleMessage(connectMessage, &c);
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(signalIndex).holders.size(), 3);
+
+    // Release the one in the middle
+    publisher->handleMessage(disconnectMessage, &b);
+
+    const auto subscription = handler->m_connectionsCounter.value(&obj).value(signalIndex);
+    QVERIFY(subscription.connection);
+    QCOMPARE(subscription.holders.size(), 2);
+    QCOMPARE(subscription.heldBy(&a), 1);
+    QCOMPARE(subscription.heldBy(&b), 0);
+    QCOMPARE(subscription.heldBy(&c), 1);
+
+    a.clearMessages();
+    c.clearMessages();
+    obj.fire();
+    QVERIFY(!a.messagesSent().isEmpty());
+    QVERIFY(!c.messagesSent().isEmpty());
 }
 
 #if QT_CONFIG(future)
