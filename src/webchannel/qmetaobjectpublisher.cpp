@@ -932,6 +932,10 @@ void QMetaObjectPublisher::transportRemoved(QWebChannelAbstractTransport *transp
 {
     transportState.remove(transport);
 
+    // Release the signal subscriptions the departing object held.
+    for (auto &[thread, handler] : signalHandlers)
+        handler.releaseAll(transport);
+
     auto it = transportedWrappedObjects.find(transport);
     // It is not allowed to modify a container while iterating over it. So save
     // objects which should be removed and call objectDestroyed() on them later.

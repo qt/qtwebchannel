@@ -2034,6 +2034,104 @@ void TestWebChannel::testSubscriptionPartialRelease()
     QVERIFY(!c.messagesSent().isEmpty());
 }
 
+void TestWebChannel::testSubscriptionReleasedWithTransport()
+{
+    QWebChannel channel;
+    TestObject obj;
+    channel.registerObject(u"obj"_s, &obj);
+    DummyTransport a;
+    DummyTransport b;
+    channel.connectTo(&a);
+    channel.connectTo(&b);
+    auto *publisher = channel.d_func()->publisher;
+    publisher->initializeClient(&a);
+    publisher->initializeClient(&b);
+    auto *handler = publisher->signalHandlerFor(&obj);
+
+    const int signalIndex = obj.metaObject()->indexOfSignal("replay()");
+    QVERIFY(signalIndex >= 0);
+    QJsonObject connectMessage;
+    connectMessage[u"type"_s] = TypeConnectToSignal;
+    connectMessage[u"object"_s] = u"obj"_s;
+    connectMessage[u"signal"_s] = signalIndex;
+
+    // a subscribes twice; leaving releases both at once
+    publisher->handleMessage(connectMessage, &a);
+    publisher->handleMessage(connectMessage, &a);
+    publisher->handleMessage(connectMessage, &b);
+
+    // The channel's own subscriptions do not belong to any client.
+    QVERIFY(!handler->m_subscribedObjectsByClient.contains(publisher));
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(s_destroyedSignalIndex).heldBy(publisher),
+             1);
+
+    channel.disconnectFrom(&a);
+    const auto subscription = handler->m_connectionsCounter.value(&obj).value(signalIndex);
+    QVERIFY(subscription.connection);
+    QCOMPARE(subscription.heldBy(&a), 0);
+    QCOMPARE(subscription.heldBy(&b), 1);
+    QVERIFY(!handler->m_subscribedObjectsByClient.contains(&a));
+
+    QJsonObject disconnectMessage = connectMessage;
+    disconnectMessage[u"type"_s] = TypeDisconnectFromSignal;
+    publisher->handleMessage(disconnectMessage, &b);
+    QVERIFY(handler->m_subscribedObjectsByClient.isEmpty());
+    QVERIFY(!handler->m_connectionsCounter.value(&obj).contains(signalIndex));
+}
+
+void TestWebChannel::testSubscriptionReleasedWhenTransportDestroyed()
+{
+    QWebChannel channel;
+    TestObject obj;
+    channel.registerObject(u"obj"_s, &obj);
+    auto transport = std::make_unique<DummyTransport>();
+    channel.connectTo(transport.get());
+    auto *publisher = channel.d_func()->publisher;
+    publisher->initializeClient(transport.get());
+    auto *handler = publisher->signalHandlerFor(&obj);
+
+    const int signalIndex = obj.metaObject()->indexOfSignal("replay()");
+    QVERIFY(signalIndex >= 0);
+    QJsonObject connectMessage;
+    connectMessage[u"type"_s] = TypeConnectToSignal;
+    connectMessage[u"object"_s] = u"obj"_s;
+    connectMessage[u"signal"_s] = signalIndex;
+
+    publisher->handleMessage(connectMessage, transport.get());
+    QCOMPARE(handler->m_connectionsCounter.value(&obj).value(signalIndex).heldBy(transport.get()),
+             1);
+
+    // Nothing may stay recorded under the dead transport's address, where a
+    // later transport could be allocated.
+    transport.reset();
+    QVERIFY(!handler->m_connectionsCounter.value(&obj).contains(signalIndex));
+    QVERIFY(handler->m_subscribedObjectsByClient.isEmpty());
+}
+
+void TestWebChannel::testSubscriptionIndexPrunedWithObject()
+{
+    QWebChannel channel;
+    channel.connectTo(m_dummyTransport);
+    auto *publisher = channel.d_func()->publisher;
+    auto obj = std::make_unique<TestObject>();
+    channel.registerObject(u"obj"_s, obj.get());
+    publisher->initializeClient(m_dummyTransport);
+    auto *handler = publisher->signalHandlerFor(obj.get());
+
+    const int signalIndex = obj->metaObject()->indexOfSignal("replay()");
+    QVERIFY(signalIndex >= 0);
+    QJsonObject connectMessage;
+    connectMessage[u"type"_s] = TypeConnectToSignal;
+    connectMessage[u"object"_s] = u"obj"_s;
+    connectMessage[u"signal"_s] = signalIndex;
+
+    publisher->handleMessage(connectMessage, m_dummyTransport);
+    QVERIFY(handler->m_subscribedObjectsByClient.value(m_dummyTransport).contains(obj.get()));
+
+    obj.reset();
+    QVERIFY(!handler->m_subscribedObjectsByClient.contains(m_dummyTransport));
+}
+
 #if QT_CONFIG(future)
 void TestWebChannel::testAsyncMethodReturningFuture_data()
 {

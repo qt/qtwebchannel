@@ -70,6 +70,12 @@ public:
      */
     void remove(const QObject *object);
 
+    /**
+     * Release every subscription held by @p owner, no matter how many times
+     * it subscribed.
+     */
+    void releaseAll(const QObject *owner);
+
 private:
     /**
      * Exctract the arguments of a signal call and pass them to the receiver.
@@ -124,6 +130,7 @@ private:
     typedef QHash<int, Subscription> SignalConnectionHash;
     typedef QHash<const QObject*, SignalConnectionHash> ConnectionHash;
     ConnectionHash m_connectionsCounter;
+    QHash<const QObject *, QSet<const QObject *>> m_subscribedObjectsByClient;
 };
 
 template<class Receiver>
@@ -191,6 +198,9 @@ void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalI
         subscription->holders.append({owner, 1});
     else
         ++subscription->holders[i].count;
+
+    if (owner != m_receiver)
+        m_subscribedObjectsByClient[owner].insert(object);
 }
 
 template<class Receiver>
@@ -258,6 +268,23 @@ void SignalHandler<Receiver>::disconnectFrom(const QObject *object, const int si
         return; // owner holds nothing to release
     if (--subscription.holders[i].count == 0)
         subscription.holders.removeAt(i);
+
+    if (owner != m_receiver) {
+        const bool noSubscriptionLeftOnObject =
+                std::none_of(objectIt->cbegin(), objectIt->cend(),
+                             [owner](const Subscription &other) {
+                                 return other.indexOfHolder(owner) >= 0;
+                             });
+        if (noSubscriptionLeftOnObject) {
+            auto ownerIt = m_subscribedObjectsByClient.find(owner);
+            if (ownerIt != m_subscribedObjectsByClient.end()) {
+                ownerIt->remove(object);
+                if (ownerIt->isEmpty())
+                    m_subscribedObjectsByClient.erase(ownerIt);
+            }
+        }
+    }
+
     if (subscription.holders.isEmpty()) {
         QObject::disconnect(subscription.connection);
         objectIt->erase(signalIt);
@@ -293,6 +320,39 @@ void SignalHandler<Receiver>::remove(const QObject *object)
 {
     for (Subscription &subscription : m_connectionsCounter.take(object))
         QObject::disconnect(subscription.connection);
+
+    for (auto it = m_subscribedObjectsByClient.begin();
+         it != m_subscribedObjectsByClient.end();) {
+        it->remove(object);
+        it = it->isEmpty() ? m_subscribedObjectsByClient.erase(it) : std::next(it);
+    }
+}
+template<class Receiver>
+void SignalHandler<Receiver>::releaseAll(const QObject *owner)
+{
+    const QSet<const QObject *> objects = m_subscribedObjectsByClient.take(owner);
+    for (const QObject *object : objects) {
+        auto objectIt = m_connectionsCounter.find(object);
+        if (objectIt == m_connectionsCounter.end())
+            continue;
+        for (auto signalIt = objectIt->begin(); signalIt != objectIt->end();) {
+            Subscription &subscription = *signalIt;
+            const qsizetype i = subscription.indexOfHolder(owner);
+            if (i < 0) {
+                ++signalIt;
+                continue;
+            }
+            subscription.holders.removeAt(i);
+            if (subscription.holders.isEmpty()) {
+                QObject::disconnect(subscription.connection);
+                signalIt = objectIt->erase(signalIt);
+            } else {
+                ++signalIt;
+            }
+        }
+        if (objectIt->isEmpty())
+            m_connectionsCounter.erase(objectIt);
+    }
 }
 
 QT_END_NAMESPACE
