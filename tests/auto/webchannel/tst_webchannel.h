@@ -307,6 +307,10 @@ private slots:
     void testSubscriptionOwnership();
     void testSubscriptionCounting();
     void testSubscriptionPartialRelease();
+    void testSubscriptionReleasedWithTransport();
+    void testSubscriptionReleasedWhenTransportDestroyed();
+    void testSubscriptionIndexPrunedWithObject();
+
 
 #if QT_CONFIG(future)
     void testAsyncMethodReturningFuture_data();
