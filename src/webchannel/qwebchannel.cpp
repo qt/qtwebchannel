@@ -62,7 +62,11 @@ QT_BEGIN_NAMESPACE
     destroyed or when the last client that received them disconnects.
 
     Only register objects whose entire reachable object graph may be accessed
-    by the clients.
+    by the clients. In particular, never make the QWebChannel or any of its
+    transports reachable from a registered object. A client that reaches the
+    channel can register and deregister objects and block property updates for
+    all clients. A client that reaches another client's transport can send
+    messages to that client.
 
     \sa {Qt WebChannel Standalone Example}, {Qt WebChannel JavaScript API}{JavaScript API},
         QMetaType::registerConverter()
