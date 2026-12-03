@@ -47,6 +47,23 @@ QT_BEGIN_NAMESPACE
 
     There also exists a declarative \l{Qt WebChannel QML Types}{WebChannel API}.
 
+    \section1 Objects Reachable from Published Objects
+
+    Publishing an object also publishes every QObject that is reachable from it.
+    Whenever a published object exposes a QObject to clients (as the value of a
+    property, as a signal argument or as the return value of an invoked method),
+    that QObject becomes accessible to the clients with all of its properties,
+    signals and public methods, in the same way as an object passed to
+    \l registerObject(). The same applies to the QObjects it exposes in turn, so
+    clients can access the entire object graph reachable from a registered object.
+
+    Such objects are known to clients under a generated identifier. They are not
+    listed in \l registeredObjects(), and they stop being published when they are
+    destroyed or when the last client that received them disconnects.
+
+    Only register objects whose entire reachable object graph may be accessed
+    by the clients.
+
     \sa {Qt WebChannel Standalone Example}, {Qt WebChannel JavaScript API}{JavaScript API},
         QMetaType::registerConverter()
 */
@@ -120,6 +137,9 @@ QWebChannel::~QWebChannel()
     The properties, signals and public invokable methods of the objects are published to the remote clients.
     There, an object with the identifier used as key in the \a objects map is then constructed.
 
+    Any QObject the \a objects exposes to clients is published as well.
+    See \l {Objects Reachable from Published Objects}
+
     \note A current limitation is that objects must be registered before any client is initialized.
 
     \sa QWebChannel::registerObject(), QWebChannel::deregisterObject(), QWebChannel::registeredObjects()
@@ -152,6 +172,9 @@ QHash<QString, QObject *> QWebChannel::registeredObjects() const
     The properties, signals and public methods of the \a object are published to the remote clients.
     There, an object with the identifier \a id is then constructed.
 
+    Any QObject that \a object exposes to clients is published as well.
+    See \l {Objects Reachable from Published Objects}
+
     A property that is \c BINDABLE but does not have a \c NOTIFY signal will have working property
     updates on the client side, but no mechanism to register a callback for the change notifications.
 
@@ -165,6 +188,9 @@ QHash<QString, QObject *> QWebChannel::registeredObjects() const
 
     The properties, signals and public methods of the \a object are published to the remote clients.
     There, an object with the identifier \a id is then constructed.
+
+    Any QObject that \a object exposes to clients is published as well.
+    See \l {Objects Reachable from Published Objects}
 
     A property that is \c BINDABLE but does not have a \c NOTIFY signal will have working property
     updates on the client side, but no mechanism to register a callback for the change notifications.
