@@ -24,6 +24,8 @@ QT_BEGIN_NAMESPACE
 
     The WebChannel provides a mechanism to transparently access QObject or QML objects from HTML
     clients. All properties, signals and public slots can be used from the HTML clients.
+    Any QObject that a registered object exposes to  the clients is published
+    as well. See \l {Objects Reachable from Published Objects}
 
     \sa QWebChannel, {Qt WebChannel JavaScript API}{JavaScript API}
 */
@@ -79,6 +81,9 @@ QQmlWebChannel::~QQmlWebChannel() { }
 
     Once registered, all signals and property changes are automatically propagated to the clients.
     Public invokable methods, including slots, are also accessible to the clients.
+
+    Any QObject that \a objects exposes to clients is published as well.
+    See \l {Objects Reachable from Published Objects}
 
     This imperative API can be used to register objects on the fly. For static objects, the
     declarative registeredObjects property should be preferred.
@@ -156,6 +161,9 @@ void QQmlWebChannel::disconnectFrom(QObject *transport)
 
   Once registered, all signals and property changes are automatically propagated to the clients.
   Public invokable methods, including slots, are also accessible to the clients.
+
+  Any QObject that a registered object exposes to the clients is published as
+  well. See \l {Objects Reachable from Published Objects}
 
   If you need to register objects that are not available when the component is created, use the
   imperative registerObjects method.
