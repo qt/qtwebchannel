@@ -17,6 +17,8 @@
 //
 
 #include "qwebchannelglobal.h"
+#include "qwebchannel.h"
+#include "qwebchannelobjectadapter.h"
 
 #include <QtCore/private/qobject_p.h>
 #include <QList>
@@ -34,7 +36,19 @@ public:
     QList<QWebChannelAbstractTransport *> transports;
     QMetaObjectPublisher *publisher;
 
+    // Answers for the channel when no adapter is set
+    QWebChannelObjectAdapter defaultAdapter;
+    QWebChannelObjectAdapter *adapter = &defaultAdapter;
+
+    static QWebChannelPrivate *get(QWebChannel *q)
+    {
+        return static_cast<QWebChannelPrivate *>(QObjectPrivate::get(q));
+    }
+
     void init();
+
+    void attachAdapter(QWebChannelObjectAdapter *newAdapter);
+    void detachAdapter(QWebChannelObjectAdapter *oldAdapter);
 
     void _q_transportDestroyed(QObject* object);
 };

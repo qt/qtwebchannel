@@ -23,6 +23,8 @@
 #include <QDebug>
 #include <QThread>
 
+#include <utility>
+
 QT_BEGIN_NAMESPACE
 
 static const int s_destroyedSignalIndex = QObject::staticMetaObject.indexOfMethod("destroyed(QObject*)");
@@ -76,6 +78,29 @@ public:
      */
     void releaseAll(const QObject *owner);
 
+    /**
+     * End every subscription of every object.
+     */
+    void clear();
+
+    /**
+     * Connect to the signal of @p object itself, for the default object
+     * adapter and for the destroyed signal.
+     *
+     * The signal index refers to the metaobject of @p object.
+     */
+    bool connectNative(const QObject *object, int signalIndex);
+
+    /**
+     * Disconnect from the signal of @p object itself, if connected.
+     */
+    void disconnectNative(const QObject *object, int signalIndex);
+
+    /**
+     * Whether anyone holds a subscription to the given signal.
+     */
+    bool isSubscribed(const QObject *object, int signalIndex) const;
+
 private:
     /**
      * Exctract the arguments of a signal call and pass them to the receiver.
@@ -86,6 +111,22 @@ private:
     void dispatch(const QObject *object, const int signalIdx, void **argumentData);
 
     void setupSignalArgumentTypes(const QMetaObject *metaObject, const QMetaMethod &signal);
+
+    /**
+     * Disconnect from a signal whose last holder is gone, and forget it.
+     */
+    void endSubscription(const QObject *object, int signalIndex);
+
+    /**
+     * Release the connection of a subscription, through the receiver unless
+     * it is the destroyed signal.
+     */
+    void releaseConnection(const QObject *object, int signalIndex);
+
+    /**
+     * Disconnect from a signal that no one holds, and forget it.
+     */
+    void forgetUnheld(const QObject *object, int signalIndex);
 
     friend class TestWebChannel;
 
@@ -110,7 +151,10 @@ private:
         int count;
     };
     struct Subscription {
+        // Set when connected to the signal of the object itself
         QMetaObject::Connection connection;
+        // Whether connection is meant to be set, even if the object dropped it
+        bool native = false;
         // Usually a single holder (the receiver or one client)
         QVarLengthArray<Holder, 1> holders;
 
@@ -131,6 +175,9 @@ private:
     typedef QHash<const QObject*, SignalConnectionHash> ConnectionHash;
     ConnectionHash m_connectionsCounter;
     QHash<const QObject *, QSet<const QObject *>> m_subscribedObjectsByClient;
+
+    Subscription *findSubscription(const QObject *object, int signalIndex);
+    const Subscription *findSubscription(const QObject *object, int signalIndex) const;
 };
 
 template<class Receiver>
@@ -164,34 +211,55 @@ inline QMetaMethod findSignal(const QMetaObject *metaObject, const int signalInd
 }
 
 template<class Receiver>
+typename SignalHandler<Receiver>::Subscription *
+SignalHandler<Receiver>::findSubscription(const QObject *object, int signalIndex)
+{
+    auto objectIt = m_connectionsCounter.find(object);
+    if (objectIt == m_connectionsCounter.end())
+        return nullptr;
+    auto signalIt = objectIt->find(signalIndex);
+    return signalIt == objectIt->end() ? nullptr : &*signalIt;
+}
+
+template<class Receiver>
+const typename SignalHandler<Receiver>::Subscription *
+SignalHandler<Receiver>::findSubscription(const QObject *object, int signalIndex) const
+{
+    auto objectIt = m_connectionsCounter.constFind(object);
+    if (objectIt == m_connectionsCounter.cend())
+        return nullptr;
+    auto signalIt = objectIt->constFind(signalIndex);
+    return signalIt == objectIt->cend() ? nullptr : &*signalIt;
+}
+
+template<class Receiver>
 void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalIndex,
                                         const QObject *owner)
 {
-    const QMetaObject *metaObject = object->metaObject();
-    const QMetaMethod &signal = findSignal(metaObject, signalIndex);
-    if (!signal.isValid()) {
-        return;
-    }
-
-    Subscription *subscription = nullptr;
-    if (auto objectIt = m_connectionsCounter.find(object); objectIt != m_connectionsCounter.end()) {
-        if (auto signalIt = objectIt->find(signalIndex); signalIt != objectIt->end())
-            subscription = &*signalIt;
-    }
-
-    if (!subscription || !subscription->connection) {
-        static const int memberOffset = QObject::staticMetaObject.methodCount();
-        QMetaObject::Connection connection = QMetaObject::connect(object, signal.methodIndex(),
-                                                                  this, memberOffset + signalIndex,
-                                                                  Qt::AutoConnection, 0);
-        if (!connection) {
-            qWarning() << "SignalHandler: QMetaObject::connect returned false. Unable to connect to"
-                       << object << signal.name() << signal.methodSignature();
+    Subscription *subscription = findSubscription(object, signalIndex);
+    if (subscription && subscription->native && !subscription->connection) {
+        // The object dropped the connection, e.g. with QObject::disconnect()
+        if (!connectNative(object, signalIndex))
             return;
+    } else if (!subscription) {
+        if (signalIndex == s_destroyedSignalIndex) {
+            // The lifetime of the object, not part of the published interface
+            if (!connectNative(object, signalIndex))
+                return;
+        } else {
+            const QMetaMethod &signal =
+                    findSignal(m_receiver->publishedMetaObject(object), signalIndex);
+            if (!signal.isValid())
+                return;
+            if (!m_receiver->connectSignal(object, signalIndex)) {
+                qWarning() << "SignalHandler: Unable to connect to" << object
+                           << signal.methodSignature();
+                // The receiver may have connected before it refused
+                forgetUnheld(object, signalIndex);
+                return;
+            }
         }
         subscription = &m_connectionsCounter[object][signalIndex];
-        subscription->connection = std::move(connection);
-        setupSignalArgumentTypes(metaObject, signal);
     }
     const qsizetype i = subscription->indexOfHolder(owner);
     if (i < 0)
@@ -201,6 +269,86 @@ void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalI
 
     if (owner != m_receiver)
         m_subscribedObjectsByClient[owner].insert(object);
+}
+
+template<class Receiver>
+bool SignalHandler<Receiver>::connectNative(const QObject *object, int signalIndex)
+{
+    if (const Subscription *subscription = findSubscription(object, signalIndex);
+            subscription && subscription->connection) {
+        return true;
+    }
+
+    const QMetaObject *metaObject = object->metaObject();
+    const QMetaMethod &signal = findSignal(metaObject, signalIndex);
+    if (!signal.isValid())
+        return false;
+
+    static const int memberOffset = QObject::staticMetaObject.methodCount();
+    QMetaObject::Connection connection = QMetaObject::connect(object, signal.methodIndex(),
+                                                              this, memberOffset + signalIndex,
+                                                              Qt::AutoConnection, 0);
+    if (!connection) {
+        qWarning() << "SignalHandler: QMetaObject::connect returned false. Unable to connect to"
+                   << object << signal.name() << signal.methodSignature();
+        return false;
+    }
+    Subscription &subscription = m_connectionsCounter[object][signalIndex];
+    subscription.connection = std::move(connection);
+    subscription.native = true;
+    setupSignalArgumentTypes(metaObject, signal);
+    return true;
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::disconnectNative(const QObject *object, int signalIndex)
+{
+    if (Subscription *subscription = findSubscription(object, signalIndex)) {
+        QObject::disconnect(subscription->connection);
+        subscription->connection = {};
+        subscription->native = false;
+    }
+}
+
+template<class Receiver>
+bool SignalHandler<Receiver>::isSubscribed(const QObject *object, int signalIndex) const
+{
+    const Subscription *subscription = findSubscription(object, signalIndex);
+    return subscription && !subscription->holders.isEmpty();
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::releaseConnection(const QObject *object, int signalIndex)
+{
+    if (signalIndex == s_destroyedSignalIndex)
+        disconnectNative(object, signalIndex);
+    else
+        m_receiver->disconnectSignal(object, signalIndex);
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::endSubscription(const QObject *object, int signalIndex)
+{
+    releaseConnection(object, signalIndex);
+
+    // The receiver may have changed the subscriptions, so look the signal up again.
+    forgetUnheld(object, signalIndex);
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::forgetUnheld(const QObject *object, int signalIndex)
+{
+    auto objectIt = m_connectionsCounter.find(object);
+    if (objectIt == m_connectionsCounter.end())
+        return;
+    auto signalIt = objectIt->find(signalIndex);
+    if (signalIt == objectIt->end() || !signalIt->holders.isEmpty())
+        return;
+    // Do not leave a connection to the object behind, whatever the receiver did
+    QObject::disconnect(signalIt->connection);
+    objectIt->erase(signalIt);
+    if (objectIt->isEmpty())
+        m_connectionsCounter.erase(objectIt);
 }
 
 template<class Receiver>
@@ -285,12 +433,8 @@ void SignalHandler<Receiver>::disconnectFrom(const QObject *object, const int si
         }
     }
 
-    if (subscription.holders.isEmpty()) {
-        QObject::disconnect(subscription.connection);
-        objectIt->erase(signalIt);
-        if (objectIt->isEmpty())
-            m_connectionsCounter.erase(objectIt);
-    }
+    if (subscription.holders.isEmpty())
+        endSubscription(object, signalIndex);
 }
 
 template<class Receiver>
@@ -318,8 +462,12 @@ int SignalHandler<Receiver>::qt_metacall(QMetaObject::Call call, int methodId, v
 template<class Receiver>
 void SignalHandler<Receiver>::remove(const QObject *object)
 {
-    for (Subscription &subscription : m_connectionsCounter.take(object))
-        QObject::disconnect(subscription.connection);
+    SignalConnectionHash subscriptions = m_connectionsCounter.take(object);
+    for (auto it = subscriptions.begin(); it != subscriptions.end(); ++it) {
+        QObject::disconnect(it->connection);
+        if (it.key() != s_destroyedSignalIndex)
+            m_receiver->disconnectSignal(object, it.key());
+    }
 
     for (auto it = m_subscribedObjectsByClient.begin();
          it != m_subscribedObjectsByClient.end();) {
@@ -327,31 +475,43 @@ void SignalHandler<Receiver>::remove(const QObject *object)
         it = it->isEmpty() ? m_subscribedObjectsByClient.erase(it) : std::next(it);
     }
 }
+
 template<class Receiver>
 void SignalHandler<Receiver>::releaseAll(const QObject *owner)
 {
+    QList<std::pair<const QObject *, int>> ended;
     const QSet<const QObject *> objects = m_subscribedObjectsByClient.take(owner);
     for (const QObject *object : objects) {
         auto objectIt = m_connectionsCounter.find(object);
         if (objectIt == m_connectionsCounter.end())
             continue;
-        for (auto signalIt = objectIt->begin(); signalIt != objectIt->end();) {
+        for (auto signalIt = objectIt->begin(); signalIt != objectIt->end(); ++signalIt) {
             Subscription &subscription = *signalIt;
             const qsizetype i = subscription.indexOfHolder(owner);
-            if (i < 0) {
-                ++signalIt;
+            if (i < 0)
                 continue;
-            }
             subscription.holders.removeAt(i);
-            if (subscription.holders.isEmpty()) {
-                QObject::disconnect(subscription.connection);
-                signalIt = objectIt->erase(signalIt);
-            } else {
-                ++signalIt;
-            }
+            if (subscription.holders.isEmpty())
+                ended.append({object, signalIt.key()});
         }
-        if (objectIt->isEmpty())
-            m_connectionsCounter.erase(objectIt);
+    }
+
+    // Outside of the loop, because the receiver may change the subscriptions
+    for (const auto &[object, signalIndex] : std::as_const(ended))
+        endSubscription(object, signalIndex);
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::clear()
+{
+    ConnectionHash subscriptions = std::exchange(m_connectionsCounter, {});
+    m_subscribedObjectsByClient.clear();
+    for (auto objectIt = subscriptions.begin(); objectIt != subscriptions.end(); ++objectIt) {
+        for (auto signalIt = objectIt->begin(); signalIt != objectIt->end(); ++signalIt) {
+            QObject::disconnect(signalIt->connection);
+            if (signalIt.key() != s_destroyedSignalIndex)
+                m_receiver->disconnectSignal(objectIt.key(), signalIt.key());
+        }
     }
 }
 

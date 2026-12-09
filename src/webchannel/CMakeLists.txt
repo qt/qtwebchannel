@@ -26,6 +26,7 @@ qt_internal_add_module(WebChannel
         qmetaobjectpublisher.cpp qmetaobjectpublisher_p.h
         qwebchannel.cpp qwebchannel.h qwebchannel_p.h
         qwebchannelabstracttransport.cpp qwebchannelabstracttransport.h
+        qwebchannelobjectadapter.cpp qwebchannelobjectadapter.h qwebchannelobjectadapter_p.h
         signalhandler_p.h
         qwebchannelglobal.h
         qwebchannel.js

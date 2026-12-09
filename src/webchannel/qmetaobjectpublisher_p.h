@@ -58,6 +58,7 @@ enum MessageType {
 class QMetaObjectPublisher;
 class QWebChannel;
 class QWebChannelAbstractTransport;
+class QWebChannelObjectAdapter;
 
 struct QWebChannelPropertyChangeNotifier : QPropertyObserver
 {
@@ -196,6 +197,48 @@ public:
      * Callback of the signalHandler which forwards the signal invocation to the webchannel clients.
      */
     void signalEmitted(const QObject *object, const int signalIndex, const QVariantList &arguments);
+
+    /**
+     * The adapter through which the channel accesses its objects.
+     */
+    QWebChannelObjectAdapter *adapter() const;
+
+    /**
+     * The metaobject that is published for @p object, as the adapter gives it.
+     */
+    const QMetaObject *publishedMetaObject(const QObject *object) const;
+
+    /**
+     * Callbacks of the signalHandler: connect to and disconnect from a
+     * published signal through the adapter.
+     */
+    bool connectSignal(const QObject *object, int signalIndex);
+    void disconnectSignal(const QObject *object, int signalIndex);
+
+    /**
+     * Connect to and disconnect from the signal of @p object itself, for the
+     * default implementation of the adapter.
+     */
+    bool connectObjectSignal(const QObject *object, int signalIndex);
+    void disconnectObjectSignal(const QObject *object, int signalIndex);
+
+    /**
+     * Forward an emission that the adapter reports, if anyone subscribed to
+     * the signal.
+     */
+    void adapterSignalEmitted(const QObject *object, int signalIndex,
+                              const QVariantList &arguments);
+
+    /**
+     * End all signal subscriptions, so that the adapter can let go of its
+     * connections.
+     */
+    void releaseSignalSubscriptions();
+
+    /**
+     * Whether any object is registered or wrapped.
+     */
+    bool hasPublishedObjects() const { return !registeredObjectIds.isEmpty(); }
 
     /**
      * Callback for bindable property value changes which forwards the change to the webchannel clients.
@@ -337,6 +380,7 @@ private:
     QWebChannel *webChannel;
     std::unordered_map<const QThread*, SignalHandler<QMetaObjectPublisher>> signalHandlers;
     SignalHandler<QMetaObjectPublisher> *signalHandlerFor(const QObject *object);
+    SignalHandler<QMetaObjectPublisher> *existingSignalHandlerFor(const QObject *object);
 
     struct TransportState
     {

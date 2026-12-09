@@ -17,6 +17,7 @@ QT_BEGIN_NAMESPACE
 
 class QWebChannelPrivate;
 class QWebChannelAbstractTransport;
+class QWebChannelObjectAdapter;
 
 class Q_WEBCHANNEL_EXPORT QWebChannel : public QObject
 {
@@ -42,6 +43,9 @@ public:
     int propertyUpdateInterval() const;
     void setPropertyUpdateInterval(int ms);
     QBindable<int> bindablePropertyUpdateInterval();
+
+    void setObjectAdapter(QWebChannelObjectAdapter *adapter);
+    QWebChannelObjectAdapter *objectAdapter() const;
 
 Q_SIGNALS:
     void blockUpdatesChanged(bool block);

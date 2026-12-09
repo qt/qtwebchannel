@@ -7,6 +7,7 @@
 #include "qwebchannel.h"
 #include "qwebchannel_p.h"
 #include "qwebchannelabstracttransport.h"
+#include "qwebchannelobjectadapter.h"
 
 #include <QEvent>
 #if QT_CONFIG(future)
@@ -53,6 +54,55 @@ bool isQFlagsType(uint id)
     QByteArray name = type.name();
     name = name.mid(name.lastIndexOf(":") + 1);
     return mo->indexOfEnumerator(name.constData()) > -1;
+}
+
+// Whether method is QObject::deleteLater(), and not just one of the same name
+bool isDeleteLater(const QMetaMethod &method)
+{
+    static const QMetaMethod deleteLater = QObject::staticMetaObject.method(
+            QObject::staticMetaObject.indexOfMethod("deleteLater()"));
+    return method == deleteLater;
+}
+
+// The JSON form of a built-in scalar type, without converter registry lookups,
+// or std::nullopt for any other type. Gives the same result as the generic
+// path of wrapResult().
+std::optional<QJsonValue> scalarToJsonValue(const QVariant &value)
+{
+    switch (value.metaType().id()) {
+    case QMetaType::Bool:
+        return QJsonValue(value.toBool());
+    case QMetaType::Int:
+    case QMetaType::UInt:
+    case QMetaType::Short:
+    case QMetaType::UShort:
+    case QMetaType::SChar:
+    case QMetaType::UChar:
+    case QMetaType::LongLong:
+        return QJsonValue(value.toLongLong());
+    case QMetaType::ULongLong: {
+        // Only a value in the range of qint64 keeps its precision. A larger
+        // value becomes a double, as in the generic path.
+        const quint64 number = value.toULongLong();
+        if (number <= quint64(std::numeric_limits<qint64>::max()))
+            return QJsonValue(qint64(number));
+        return QJsonValue(double(number));
+    }
+    case QMetaType::Float:
+    case QMetaType::Double:
+        return QJsonValue(value.toDouble());
+    case QMetaType::QString:
+        return QJsonValue(value.toString());
+    case QMetaType::QByteArray: {
+        // QJsonValue::fromVariant() maps an empty QByteArray to null
+        const QString string = value.toString();
+        if (string.isEmpty())
+            return QJsonValue();
+        return QJsonValue(string);
+    }
+    default:
+        return std::nullopt;
+    }
 }
 
 // Common scores for overload resolution
@@ -312,7 +362,8 @@ QJsonObject QMetaObjectPublisher::classInfoForObject(const QObject *object, QWeb
     QJsonArray qtProperties;
     QJsonObject qtEnums;
 
-    const QMetaObject *metaObject = object->metaObject();
+    QWebChannelObjectAdapter *const adapter = this->adapter();
+    const QMetaObject *metaObject = publishedMetaObject(object);
 
     // A metaobject can declare the same property name more than once, e.g.
     // where a class re-declares a property of its superclass. The client
@@ -356,10 +407,10 @@ QJsonObject QMetaObjectPublisher::classInfoForObject(const QObject *object, QWeb
         } else if (!prop.isConstant() && !prop.isBindable()) {
             qWarning("Property '%s'' of object '%s' has no notify signal, is not bindable and is not constant, "
                      "value updates in HTML will be broken!",
-                     prop.name(), object->metaObject()->className());
+                     prop.name(), metaObject->className());
         }
         propertyInfo.append(signalInfo);
-        propertyInfo.append(wrapResult(prop.read(object), transport));
+        propertyInfo.append(wrapResult(adapter->readProperty(object, prop), transport));
         qtProperties.append(propertyInfo);
     }
     auto addMethod = [&qtSignals, &qtMethods, &identifiers](int i, const QMetaMethod &method, const QByteArray &rawName) {
@@ -438,7 +489,7 @@ QJsonObject QMetaObjectPublisher::initializeClient(QWebChannelAbstractTransport 
 
 void QMetaObjectPublisher::initializePropertyUpdates(QObject *const object, const QJsonObject &objectInfo)
 {
-    auto *metaObject = object->metaObject();
+    auto *metaObject = publishedMetaObject(object);
     auto *signalHandler = signalHandlerFor(object);
     const QJsonArray array = objectInfo[KEY_PROPERTIES].toArray();
     for (const auto propertyInfoVar : array) {
@@ -470,9 +521,12 @@ void QMetaObjectPublisher::initializePropertyUpdates(QObject *const object, cons
             });
             // Only connect for a property update once
             if (it == end) {
-                auto it = propertyObservers.emplace(
+                const QUntypedBindable bindable = adapter()->bindable(object, metaProp);
+                if (bindable.isValid()) {
+                    auto it = propertyObservers.emplace(
                             object, QWebChannelPropertyChangeNotifier{this, object, propertyIndex});
-                metaProp.bindable(object).observe(&it->second);
+                    bindable.observe(&it->second);
+                }
             }
         }
     }
@@ -491,7 +545,7 @@ void QMetaObjectPublisher::sendPendingPropertyUpdates()
     const PendingPropertyUpdates::const_iterator end = pendingPropertyUpdates.constEnd();
     for (PendingPropertyUpdates::const_iterator it = pendingPropertyUpdates.constBegin(); it != end; ++it) {
         const QObject *object = it.key();
-        const QMetaObject *const metaObject = object->metaObject();
+        const QMetaObject *const metaObject = publishedMetaObject(object);
         const QString objectId = registeredObjectIds.value(object);
         const SignalToPropertyNameMap &objectsSignalToPropertyMap = signalToPropertyMap.value(object);
         // maps property name to current property value
@@ -505,12 +559,15 @@ void QMetaObjectPublisher::sendPendingPropertyUpdates()
         for (const int propertyIndex : indexes) {
             const QMetaProperty &property = metaObject->property(propertyIndex);
             Q_ASSERT(property.isValid());
-            properties[QString::number(propertyIndex)] = wrapResult(property.read(object), nullptr, objectId);
+            properties[QString::number(propertyIndex)] =
+                    wrapResult(adapter()->readProperty(object, property), nullptr, objectId);
         }
 
         const auto sigMap = it.value().signalMap;
         for (auto sigIt = sigMap.constBegin(); sigIt != sigMap.constEnd(); ++sigIt) {
-            sigs[QString::number(sigIt.key())] = QJsonArray::fromVariantList(sigIt.value());
+            QVariantList arguments = sigIt.value();
+            adapter()->adjustSignalArguments(object, sigIt.key(), arguments);
+            sigs[QString::number(sigIt.key())] = QJsonArray::fromVariantList(arguments);
         }
 
         QJsonObject obj;
@@ -557,15 +614,10 @@ QVariant QMetaObjectPublisher::invokeMethod_helper(QObject *const object, const 
     // a good value for the number of arguments we'll preallocate in QVLA
     constexpr qsizetype ArgumentCount = 16;
 
-    QVarLengthArray<QVariant, ArgumentCount> variants;
-    QVarLengthArray<const char *, ArgumentCount> names(method.parameterCount() + 1);
-    QVarLengthArray<void *, ArgumentCount> parameters(names.size());
-    QVarLengthArray<const QtPrivate::QMetaTypeInterface *, ArgumentCount> metaTypes(names.size());
-    variants.reserve(names.size());
-    variants << QVariant();
+    QVarLengthArray<QVariant, ArgumentCount> arguments;
+    arguments.reserve(method.parameterCount());
 
-    // start with the formal parameters
-    for (qsizetype i = 0; i < names.size() - 1; ++i) {
+    for (int i = 0; i < method.parameterCount(); ++i) {
         QMetaType mt = method.parameterMetaType(i);
         std::optional<QVariant> converted = toVariant(args.at(i), mt.id());
         if (!converted) {
@@ -573,54 +625,21 @@ QVariant QMetaObjectPublisher::invokeMethod_helper(QObject *const object, const 
                        << ". Parameter" << i << "could not be converted.";
             return QJsonValue();
         }
-        QVariant &v = variants.emplace_back(std::move(*converted));
-        parameters[i + 1] = v.data();
-        names[i + 1] = mt.name();
-        metaTypes[i + 1] = mt.iface();
+        arguments.emplace_back(std::move(*converted));
     }
 
-    // now, the return type
-    QMetaType mt = method.returnMetaType();
-    names[0] = mt.name();
-    metaTypes[0] = mt.iface();
-    if (int id = mt.id(); id != QMetaType::Void) {
-        // Only init variant with return type if its not a variant itself,
-        // which would lead to nested variants which is not what we want.
-        if (id == QMetaType::QVariant) {
-            parameters[0] = &variants[0];
-        } else {
-            variants[0] = QVariant(mt);
-            parameters[0] = variants[0].data();
-        }
-    } else {
-        parameters[0] = nullptr;
-    }
-
-    // step 3: make the call
-    QMetaMethodInvoker::InvokeFailReason r =
-            QMetaMethodInvoker::invokeImpl(method, object, Qt::AutoConnection,
-                                           parameters.size(), parameters.constData(),
-                                           names.constData(), metaTypes.constData());
-
-    if (r == QMetaMethodInvoker::InvokeFailReason::None)
-        return variants.first();
-
-    // print warnings for failures to match
-    if (int(r) >= int(QMetaMethodInvoker::InvokeFailReason::FormalParameterMismatch)) {
-        int n = int(r) - int(QMetaMethodInvoker::InvokeFailReason::FormalParameterMismatch);
-        QByteArray callee = object->metaObject()->className() + QByteArrayView("::")
-                + method.methodSignature();
-        qWarning() << "Cannot convert formal parameter" << n << "from" << names[n + 1]
-                   << "in call to" << callee.constData();
-    }
-
-    return QJsonValue();
+    return adapter()->invokeMethod(object, method,
+                                   QSpan<QVariant>(arguments.data(), arguments.size()));
 }
 
 QVariant QMetaObjectPublisher::invokeMethod(QObject *const object, const QMetaMethod &method,
                                               const QJsonArray &args)
 {
-    if (method.name() == QByteArrayLiteral("deleteLater")) {
+    if (isDeleteLater(method)) {
+        if (!adapter()->canDeleteObject(object)) {
+            qWarning() << "Refusing to delete" << object << '.';
+            return QJsonValue();
+        }
         // invoke `deleteLater` on wrapped QObject indirectly
         deleteWrappedObject(object);
         return QJsonValue();
@@ -650,7 +669,7 @@ QVariant QMetaObjectPublisher::invokeMethod(QObject *const object, const QMetaMe
 QVariant QMetaObjectPublisher::invokeMethod(QObject *const object, const int methodIndex,
                                             const QJsonArray &args)
 {
-    const QMetaObject *mo = object->metaObject();
+    const QMetaObject *mo = publishedMetaObject(object);
     QMetaMethod method = mo->method(methodIndex);
     if (!method.isValid()) {
         qWarning() << "Cannot invoke method of unknown index" << methodIndex << "on object"
@@ -680,7 +699,7 @@ QVariant QMetaObjectPublisher::invokeMethod(QObject *const object, const QByteAr
 {
     QList<OverloadResolutionCandidate> candidates;
 
-    const QMetaObject *mo = object->metaObject();
+    const QMetaObject *mo = publishedMetaObject(object);
     for (int i = 0; i < mo->methodCount(); ++i) {
         QMetaMethod method = mo->method(i);
         if (method.name() != methodName || method.parameterCount() != args.count()
@@ -708,12 +727,13 @@ QVariant QMetaObjectPublisher::invokeMethod(QObject *const object, const QByteAr
 
     }
 
-    return invokeMethod_helper(object, candidates.first().method, args);
+    // Take the same path as a call by index, which handles deleteLater()
+    return invokeMethod(object, candidates.first().method, args);
 }
 
 void QMetaObjectPublisher::setProperty(QObject *object, const int propertyIndex, const QJsonValue &value)
 {
-    QMetaProperty property = object->metaObject()->property(propertyIndex);
+    QMetaProperty property = publishedMetaObject(object)->property(propertyIndex);
     if (!property.isValid()) {
         qWarning() << "Cannot set unknown property" << propertyIndex << "of object" << object;
         return;
@@ -722,7 +742,7 @@ void QMetaObjectPublisher::setProperty(QObject *object, const int propertyIndex,
     if (!variant) {
         qWarning() << "Conversion failed: Could not write value " << value << "to property"
                    << property.name() << "of object" << object;
-    } else if (!property.write(object, *variant)) {
+    } else if (!adapter()->writeProperty(object, property, *variant)) {
         qWarning() << "Could not write value " << value << "to property" << property.name()
                    << "of object" << object;
     }
@@ -746,7 +766,17 @@ void QMetaObjectPublisher::signalEmitted(const QObject *object, const int signal
         message[KEY_OBJECT] = objectName;
         message[KEY_SIGNAL] = signalIndex;
         if (!arguments.isEmpty()) {
-            message[KEY_ARGS] = wrapList(arguments, nullptr, objectName);
+            if (signalIndex == s_destroyedSignalIndex) {
+                // The argument is the object itself, which is half destroyed
+                // already: refer to it by its id without asking the adapter.
+                message[KEY_ARGS] = QJsonArray{
+                    QJsonObject{ { KEY_QOBJECT, true }, { KEY_ID, objectName } }
+                };
+            } else {
+                QVariantList adjusted = arguments;
+                adapter()->adjustSignalArguments(object, signalIndex, adjusted);
+                message[KEY_ARGS] = wrapList(adjusted, nullptr, objectName);
+            }
         }
         message[KEY_TYPE] = TypeSignal;
 
@@ -814,10 +844,10 @@ QObject *QMetaObjectPublisher::unwrapObject(const QString &objectId) const
     if (!objectId.isEmpty()) {
         ObjectInfo objectInfo = wrappedObjects.value(objectId);
         if (objectInfo.object)
-            return objectInfo.object;
+            return adapter()->unwrapObject(objectInfo.object);
         QObject *object = registeredObjects.value(objectId);
         if (object)
-            return object;
+            return adapter()->unwrapObject(object);
     }
 
     qWarning() << "No wrapped object" << objectId;
@@ -1014,43 +1044,18 @@ QJsonValue QMetaObjectPublisher::wrapResult(const QVariant &result, QWebChannelA
                                             const QString &parentObjectId)
 {
     // Short-circuit scalars. Avoid converter registry lookups for common
-    // cases, which improves performance.
-    switch (result.metaType().id()) {
-    case QMetaType::Bool:
-        return QJsonValue(result.toBool());
-    case QMetaType::Int:
-    case QMetaType::UInt:
-    case QMetaType::Short:
-    case QMetaType::UShort:
-    case QMetaType::SChar:
-    case QMetaType::UChar:
-    case QMetaType::LongLong:
-        return QJsonValue(result.toLongLong());
-    case QMetaType::ULongLong: {
-        // Only a value in the range of qint64 keeps its precision. A larger
-        // value becomes a double, as in the generic path.
-        const quint64 value = result.toULongLong();
-        if (value <= quint64(std::numeric_limits<qint64>::max()))
-            return QJsonValue(qint64(value));
-        return QJsonValue(double(value));
-    }
-    case QMetaType::Float:
-    case QMetaType::Double:
-        return QJsonValue(result.toDouble());
-    case QMetaType::QString:
-        return QJsonValue(result.toString());
-    case QMetaType::QByteArray: {
-        // QJsonValue::fromVariant() maps an empty QByteArray to null
-        const QString string = result.toString();
-        if (string.isEmpty())
-            return QJsonValue();
-        return QJsonValue(string);
-    }
-    default:
-        break;
+    // cases, which improves performance. A scalar is not a QObject, so the
+    // adapter answers it first.
+    if (std::optional<QJsonValue> scalar = scalarToJsonValue(result)) {
+        if (std::optional<QJsonValue> json = adapter()->toJsonValue(result))
+            return *std::move(json);
+        return *std::move(scalar);
     }
 
     if (QObject *object = result.value<QObject *>()) {
+        object = adapter()->wrapObject(object);
+        if (!object)
+            return QJsonValue(QJsonValue::Null);
         QString id = registeredObjectIds.value(object);
 
         QJsonObject classInfo;
@@ -1107,7 +1112,12 @@ QJsonValue QMetaObjectPublisher::wrapResult(const QVariant &result, QWebChannelA
             objectInfo[KEY_DATA] = classInfo;
 
         return objectInfo;
-    } else if (result.metaType().flags().testFlag(QMetaType::IsEnumeration)) {
+    }
+
+    if (std::optional<QJsonValue> json = adapter()->toJsonValue(result))
+        return *std::move(json);
+
+    if (result.metaType().flags().testFlag(QMetaType::IsEnumeration)) {
         return result.toInt();
     } else if (isQFlagsType(result.userType())) {
         return *reinterpret_cast<const int*>(result.constData());
@@ -1374,6 +1384,60 @@ void QMetaObjectPublisher::timerEvent(QTimerEvent *event)
     } else {
         QObject::timerEvent(event);
     }
+}
+
+QWebChannelObjectAdapter *QMetaObjectPublisher::adapter() const
+{
+    return webChannel->d_func()->adapter;
+}
+
+const QMetaObject *QMetaObjectPublisher::publishedMetaObject(const QObject *object) const
+{
+    const QMetaObject *metaObject = adapter()->metaObject(object);
+    return metaObject ? metaObject : object->metaObject();
+}
+
+bool QMetaObjectPublisher::connectSignal(const QObject *object, int signalIndex)
+{
+    return adapter()->connectSignal(object, signalIndex);
+}
+
+void QMetaObjectPublisher::disconnectSignal(const QObject *object, int signalIndex)
+{
+    adapter()->disconnectSignal(object, signalIndex);
+}
+
+bool QMetaObjectPublisher::connectObjectSignal(const QObject *object, int signalIndex)
+{
+    return signalHandlerFor(object)->connectNative(object, signalIndex);
+}
+
+void QMetaObjectPublisher::disconnectObjectSignal(const QObject *object, int signalIndex)
+{
+    if (auto *handler = existingSignalHandlerFor(object))
+        handler->disconnectNative(object, signalIndex);
+}
+
+void QMetaObjectPublisher::adapterSignalEmitted(const QObject *object, int signalIndex,
+                                                const QVariantList &arguments)
+{
+    auto *handler = existingSignalHandlerFor(object);
+    if (!handler || !handler->isSubscribed(object, signalIndex))
+        return;
+    signalEmitted(object, signalIndex, arguments);
+}
+
+void QMetaObjectPublisher::releaseSignalSubscriptions()
+{
+    for (auto &[thread, handler] : signalHandlers)
+        handler.clear();
+}
+
+SignalHandler<QMetaObjectPublisher> *
+QMetaObjectPublisher::existingSignalHandlerFor(const QObject *object)
+{
+    auto it = signalHandlers.find(object->thread());
+    return it == signalHandlers.end() ? nullptr : &it->second;
 }
 
 SignalHandler<QMetaObjectPublisher> *QMetaObjectPublisher::signalHandlerFor(const QObject *object)

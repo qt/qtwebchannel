@@ -7,7 +7,9 @@
 #include "qwebchannel_p.h"
 #include "qmetaobjectpublisher_p.h"
 #include "qwebchannelabstracttransport.h"
+#include "qwebchannelobjectadapter_p.h"
 
+#include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -33,6 +35,10 @@ QT_BEGIN_NAMESPACE
 
     QWebChannel transparently supports QFuture. When a client calls a method that returns a QFuture,
     QWebChannel will send a response with the QFuture result only after the QFuture has finished.
+
+    To change what the clients see of the published objects, for example to hide members or to
+    publish a wrapper in place of an object, set a QWebChannelObjectAdapter with
+    setObjectAdapter().
 
     Custom conversion of types to and from JSON is supported by defining converters with
     QMetaType::registerConverter() to and from QJsonValue. Note that custom converters from QJsonValue to a concrete
@@ -98,6 +104,41 @@ void QWebChannelPrivate::init()
     publisher = new QMetaObjectPublisher(q);
     QObject::connect(publisher, SIGNAL(blockUpdatesChanged(bool)),
                      q, SIGNAL(blockUpdatesChanged(bool)));
+    defaultAdapter.d->channel = q;
+}
+
+/*!
+    \internal
+
+    Makes \a newAdapter the adapter of the channel, and the default adapter if
+    \a newAdapter is \nullptr.
+*/
+void QWebChannelPrivate::attachAdapter(QWebChannelObjectAdapter *newAdapter)
+{
+    Q_Q(QWebChannel);
+    if (!newAdapter)
+        newAdapter = &defaultAdapter;
+    if (adapter != &defaultAdapter)
+        adapter->d->channel = nullptr;
+    adapter = newAdapter;
+    adapter->d->channel = q;
+}
+
+/*!
+    \internal
+
+    Goes back to the default adapter if \a oldAdapter is the adapter of the
+    channel.
+*/
+void QWebChannelPrivate::detachAdapter(QWebChannelObjectAdapter *oldAdapter)
+{
+    if (oldAdapter != adapter || oldAdapter == &defaultAdapter)
+        return;
+    if (publisher->hasPublishedObjects()) {
+        qWarning() << "The object adapter of" << q_func()
+                   << "is destroyed while the channel publishes objects.";
+    }
+    attachAdapter(nullptr);
 }
 
 /*!
@@ -133,6 +174,10 @@ QWebChannel::QWebChannel(QWebChannelPrivate &dd, QObject *parent)
 */
 QWebChannel::~QWebChannel()
 {
+    Q_D(QWebChannel);
+    d->publisher->releaseSignalSubscriptions();
+    d->attachAdapter(nullptr);
+    d->defaultAdapter.d->channel = nullptr;
 }
 
 /*!
@@ -309,6 +354,50 @@ QBindable<int> QWebChannel::bindablePropertyUpdateInterval()
 {
     Q_D(QWebChannel);
     return &d->publisher->propertyUpdateIntervalTime;
+}
+
+/*!
+    \since 6.14
+
+    Sets the \a adapter through which the channel accesses the objects it
+    publishes. Pass \nullptr to access the objects directly, which is the
+    default.
+
+    The channel does not take ownership of the adapter. An adapter can be set
+    on one channel only. Set the adapter before registering objects: the
+    channel refuses to change the adapter while it publishes objects.
+
+    \sa objectAdapter(), QWebChannelObjectAdapter
+*/
+void QWebChannel::setObjectAdapter(QWebChannelObjectAdapter *adapter)
+{
+    Q_D(QWebChannel);
+    if (adapter == objectAdapter())
+        return;
+    if (adapter && adapter->channel()) {
+        qWarning() << "Cannot set the object adapter of" << this
+                   << ": the adapter is already set on" << adapter->channel();
+        return;
+    }
+    if (d->publisher->hasPublishedObjects()) {
+        qWarning() << "Cannot set the object adapter of" << this
+                   << ": the channel already publishes objects.";
+        return;
+    }
+    d->attachAdapter(adapter);
+}
+
+/*!
+    \since 6.14
+
+    Returns the object adapter of the channel, or \nullptr if none is set.
+
+    \sa setObjectAdapter()
+*/
+QWebChannelObjectAdapter *QWebChannel::objectAdapter() const
+{
+    Q_D(const QWebChannel);
+    return d->adapter == &d->defaultAdapter ? nullptr : d->adapter;
 }
 
 /*!
