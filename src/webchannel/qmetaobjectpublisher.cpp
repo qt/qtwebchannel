@@ -834,7 +834,7 @@ QMetaObjectPublisher::toVariant(const QJsonValue &value, int targetType) const
 
     if (target.flags() & QMetaType::PointerToQObject) {
         if (value.isNull())
-            return QVariant::fromValue<QObject *>(nullptr);
+            return QVariant(target, nullptr);
         const QJsonObject obj = value.toObject();
         QObject *unwrappedObject = unwrapObject(obj.value(KEY_ID).toString());
         if (!unwrappedObject) {
@@ -854,7 +854,7 @@ QMetaObjectPublisher::toVariant(const QJsonValue &value, int targetType) const
                        << "which does not inherit" << targetMeta->className();
             return std::nullopt;
         }
-        return QVariant::fromValue(unwrappedObject);
+        return QVariant(target, &unwrappedObject);
     } else if (isQFlagsType(targetType)) {
         int flagsValue = value.toInt();
         return QVariant(target, reinterpret_cast<const void*>(&flagsValue));

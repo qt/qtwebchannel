@@ -278,6 +278,8 @@ private slots:
     void testWrapObjectWithMultipleTransports();
     void testJsonToVariant_data();
     void testJsonToVariant();
+    void testJsonToVariantObjectHasTargetType();
+    void testJsonToVariantNullObjectHasTargetType();
     void testInfiniteRecursion();
     void testAsyncObject();
     void testQProperty();

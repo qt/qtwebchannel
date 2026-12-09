@@ -1093,6 +1093,43 @@ void TestWebChannel::testJsonToVariant()
     QCOMPARE(*convertedValue, targetVariant);
 }
 
+void TestWebChannel::testJsonToVariantObjectHasTargetType()
+{
+    // GIVEN: A registered TestObject.
+    QWebChannel channel;
+    channel.connectTo(m_dummyTransport);
+    TestObject obj;
+    channel.registerObject(u"obj"_s, &obj);
+    auto *publisher = channel.d_func()->publisher;
+    publisher->initializeClient(m_dummyTransport);
+
+    // WHEN: Its id is converted to TestObject*.
+    const std::optional<QVariant> converted = publisher->toVariant(
+            QJsonObject{ { u"id"_s, u"obj"_s } }, qMetaTypeId<TestObject *>());
+
+    // THEN: The variant holds the object as TestObject*.
+    QVERIFY(converted);
+    QCOMPARE(converted->metaType(), QMetaType::fromType<TestObject *>());
+    QCOMPARE(converted->value<TestObject *>(), &obj);
+}
+
+void TestWebChannel::testJsonToVariantNullObjectHasTargetType()
+{
+    // GIVEN: A channel.
+    QWebChannel channel;
+    channel.connectTo(m_dummyTransport);
+    auto *publisher = channel.d_func()->publisher;
+
+    // WHEN: A JSON null is converted to TestObject*.
+    const std::optional<QVariant> converted =
+            publisher->toVariant(QJsonValue::Null, qMetaTypeId<TestObject *>());
+
+    // THEN: The variant holds a null TestObject*.
+    QVERIFY(converted);
+    QCOMPARE(converted->metaType(), QMetaType::fromType<TestObject *>());
+    QCOMPARE(converted->value<TestObject *>(), nullptr);
+}
+
 void TestWebChannel::testInfiniteRecursion()
 {
     QWebChannel channel;
