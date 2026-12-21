@@ -4,10 +4,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(standalone LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTOUIC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network WebChannel WebSockets Widgets)
+
+qt_standard_project_setup()
 
 qt_add_executable(standalone
     websocketclientwrapper.cpp websocketclientwrapper.h
@@ -23,13 +22,13 @@ set_target_properties(standalone PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(standalone PUBLIC
-    Qt::Core
-    Qt::Gui
-    Qt::Network
-    Qt::WebChannel
-    Qt::WebSockets
-    Qt::Widgets
+target_link_libraries(standalone PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Network
+    Qt6::WebChannel
+    Qt6::WebSockets
+    Qt6::Widgets
 )
 
 set_source_files_properties("${QT_QWEBCHANNEL_JS_PATH}" PROPERTIES QT_RESOURCE_ALIAS "qwebchannel.js")
