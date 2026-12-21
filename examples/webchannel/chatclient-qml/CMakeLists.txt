@@ -18,10 +18,10 @@ set_target_properties(qmlchatclient PROPERTIES
 )
 
 target_link_libraries(qmlchatclient PRIVATE
-    Qt::Core
-    Qt::Gui
-    Qt::Quick
-    Qt::Widgets
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Widgets
 )
 
 # Resources:
@@ -36,7 +36,7 @@ set_source_files_properties("${QT_QWEBCHANNEL_JS_PATH}" PROPERTIES
     QT_RESOURCE_ALIAS "qwebchannel.js"
 )
 
-qt6_add_resources(qmlchatclient "data"
+qt_add_resources(qmlchatclient "data"
     PREFIX
         "/"
     FILES
