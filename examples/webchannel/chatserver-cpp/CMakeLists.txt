@@ -8,9 +8,9 @@ if (ANDROID)
     message(FATAL_ERROR "This project cannot be built on Android.")
 endif()
 
-set(CMAKE_AUTOMOC ON)
-
 find_package(Qt6 REQUIRED COMPONENTS Core WebChannel WebSockets)
+
+qt_standard_project_setup()
 
 qt_add_executable(chatserver
     websocketclientwrapper.cpp websocketclientwrapper.h
@@ -24,10 +24,10 @@ set_target_properties(chatserver PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
-target_link_libraries(chatserver PUBLIC
-    Qt::Core
-    Qt::WebChannel
-    Qt::WebSockets
+target_link_libraries(chatserver PRIVATE
+    Qt6::Core
+    Qt6::WebChannel
+    Qt6::WebSockets
 )
 
 install(TARGETS chatserver
